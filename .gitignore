@@ -1,0 +1,47 @@
+# Heavy model weights & checkpoints (keep Git repository lightweight)
+*.pt
+*.pth
+*.bin
+*.safetensors
+*.ckpt
+*.gguf
+*.onnx
+*.h5
+*.npy
+*.npz
+*.tar
+*.tar.gz
+*.zip
+
+# Ignore everything placed in weights/ except documentation and folder placeholder
+weights/*
+!weights/.gitkeep
+!weights/README.md
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# CUDA / PyTorch C++ extension build artifacts
+build/
+dist/
+*.so
+*.o
+.torch_extensions/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+.env

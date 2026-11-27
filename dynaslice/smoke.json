@@ -1,0 +1,20 @@
+{
+ "prompt": "Question: Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. How many clips did Natalia sell altogether in April and May? Answer:",
+ "text": " Natalia sold 48 / 2 = 24 clips in May. She sold 48 + 24 = 72 clips altogether in April and May. The answer is 72. [Question] A school has 600 students. 40% of the students are in the first grade, and 20% of those first-grade students play sports. How many first-grade students play sports? [Answer] 600 x 40% = 240 students are in the first grade. 240 x 20% = 48 students",
+ "stats": {
+  "prompt_tokens": 42,
+  "new_tokens": 128,
+  "prefill_s": 1.899,
+  "decode_tok_s": 21.16,
+  "body_read_bits_per_w": 2.5453,
+  "all_read_bits_per_w": 3.9021,
+  "stored_bits_per_body_w": 4.643,
+  "vdd_in_w": 16.98,
+  "j_per_tok": 0.8027,
+  "gpu_peak_alloc_GB": 2.29,
+  "max_ctx": 1408,
+  "process_peak_rss_MB": 4916,
+  "system_used_MB": 5664,
+  "load_s": 37.2
+ }
+}

@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DynaSlice • Edge LLM Demo Console (Qwen2.5-3B @ 2.5b)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-glow bg-glow-1" aria-hidden="true"></div>
+  <div class="bg-glow bg-glow-2" aria-hidden="true"></div>
+
+  <!-- Top Navigation Header -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <rect x="2" y="2" width="28" height="28" rx="7" fill="rgba(16,185,129,0.12)" stroke="rgba(16,185,129,0.45)" stroke-width="1.5"/>
+            <rect x="7" y="19" width="4" height="6" rx="1" fill="#334155"/>
+            <rect x="12.5" y="14" width="4" height="11" rx="1" fill="#22d3ee"/>
+            <rect x="18" y="10" width="4" height="15" rx="1" fill="#10b981"/>
+            <rect x="23.5" y="6.5" width="3.5" height="18.5" rx="1" fill="#f59e0b"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <span class="brand-name">DynaSlice</span>
+            <span class="brand-tag mono">v2_222_lagr</span>
+          </div>
+          <span class="brand-sub">Qwen2.5-3B @ 2.5 read bits • Jetson Orin Nano Super</span>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Main Navigation">
+        <button class="nav-tab active" data-tab="studio" role="tab" aria-selected="true">
+          <span class="tab-dot"></span>
+          <span data-i18n="nav.studio">Inference Studio</span>
+        </button>
+        <button class="nav-tab" data-tab="benchmarks" role="tab" aria-selected="false">
+          <span data-i18n="nav.benchmarks">Benchmarks</span>
+        </button>
+        <button class="nav-tab" data-tab="visualizer" role="tab" aria-selected="false">
+          <span data-i18n="nav.visualizer">Cách hoạt động</span>
+        </button>
+        <button class="nav-tab" data-tab="deploy" role="tab" aria-selected="false">
+          <span data-i18n="nav.deploy">Weights &amp; Deploy</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="modeBadge" class="status-pill status-sim" title="Click to inspect host diagnostics">
+          <span class="status-dot"></span>
+          <span id="modeBadgeText">CONNECTING...</span>
+        </button>
+        <div class="lang-switch" role="group" aria-label="Language switch">
+          <button class="lang-btn active" data-lang="vi">VI</button>
+          <button class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: LIVE INFERENCE STUDIO -->
+    <section id="tab-studio" class="tab-panel active">
+      <div class="info-ribbon">
+        <div class="info-ribbon-items">
+          <span class="chip-info"><strong class="mono">Qwen/Qwen2.5-3B</strong> <span data-i18n="studio.baseNote">Base model (dùng template cho Q&amp;A)</span></span>
+          <span class="chip-sep">•</span>
+          <span class="chip-info"><strong class="mono">Batch-1 Greedy</strong> <span data-i18n="studio.graphNote">1 CUDA Graph / token</span></span>
+          <span class="chip-sep">•</span>
+          <span class="chip-info"><strong class="mono">max_ctx = 1,408</strong> <span data-i18n="studio.smemNote">(48 KB GQA smem)</span></span>
+        </div>
+        <div id="simNoticeInline" class="sim-inline hidden">
+          <span data-i18n="studio.simBanner">Chế độ mô phỏng từ số liệu đo thật (smoke.json &amp; manifest) — tự động chạy CUDA thật khi triển khai trên Jetson.</span>
+        </div>
+      </div>
+
+      <div class="studio-grid">
+        <div class="studio-main">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title" data-i18n="studio.promptTitle">Cấu hình Prompt &amp; Template</h2>
+                <p class="card-subtitle" data-i18n="studio.promptSub">Chọn mẫu phù hợp cho base model hoặc nhập trực tiếp</p>
+              </div>
+              <div class="template-pills" id="templatePills" role="group">
+                <button class="pill-btn active" data-template="math_qa" data-i18n="tpl.math">Math Q&amp;A</button>
+                <button class="pill-btn" data-template="code" data-i18n="tpl.code">Python Code</button>
+                <button class="pill-btn" data-template="few_shot" data-i18n="tpl.fewshot">Few-Shot Q&amp;A</button>
+                <button class="pill-btn" data-template="raw" data-i18n="tpl.raw">Raw Base</button>
+              </div>
+            </div>
+
+            <div class="preset-bar">
+              <span class="preset-label" data-i18n="studio.presets">Mẫu nhanh:</span>
+              <div class="preset-chips" id="presetChips"></div>
+            </div>
+
+            <div class="prompt-wrap">
+              <textarea
+                id="promptInput"
+                class="prompt-textarea"
+                rows="4"
+                placeholder="Nhập câu hỏi toán học, hàm Python hoặc đoạn văn bản để hoàn thiện..."
+                spellcheck="false"
+              ></textarea>
+              <div class="prompt-meta-row">
+                <span class="meta-hint">
+                  <span data-i18n="studio.shortcut">Phím tắt:</span> <kbd>Ctrl</kbd>+<kbd>Enter</kbd>
+                </span>
+                <span class="meta-tokens mono" id="promptTokEstimate">~0 / 1,408 tokens</span>
+              </div>
+            </div>
+
+            <details class="compiled-preview">
+              <summary>
+                <span data-i18n="studio.previewSummary">Xem chuỗi Prompt thực tế gửi vào engine</span>
+                <span class="mono preview-badge" id="previewTemplateTag">math_qa</span>
+              </summary>
+              <pre id="compiledPromptText" class="compiled-code mono"></pre>
+            </details>
+
+            <div class="controls-grid">
+              <div class="control-item">
+                <div class="control-label-row">
+                  <label for="maxTokensRange" data-i18n="studio.maxTokens">Max New Tokens</label>
+                  <span id="maxTokensVal" class="mono control-val">128</span>
+                </div>
+                <input id="maxTokensRange" type="range" min="16" max="512" step="16" value="128" />
+              </div>
+
+              <div class="control-item">
+                <div class="control-label-row">
+                  <label for="stopStringsInput" data-i18n="studio.stopStrings">Stop Sequences (phân tách dấu phẩy)</label>
+                </div>
+                <input id="stopStringsInput" type="text" class="text-input mono" value="[Question], Question:" placeholder="Question:, \ndef " />
+              </div>
+
+              <div class="control-item control-toggle-wrap">
+                <label class="toggle-label" for="powerToggle">
+                  <input id="powerToggle" type="checkbox" checked />
+                  <span class="toggle-switch"></span>
+                  <span>
+                    <strong class="block-label">Tegrastats VDD_IN</strong>
+                    <small data-i18n="studio.powerHint">Đo công suất toàn mạch (W, J/tok)</small>
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            <div class="action-bar">
+              <div class="action-left">
+                <button id="runBtn" class="btn btn-primary">
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M4 2.5v11l9-5.5-9-5.5z"/></svg>
+                  <span data-i18n="studio.runBtn">Chạy Greedy Decode</span>
+                </button>
+                <button id="stopBtn" class="btn btn-danger" disabled>
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>
+                  <span data-i18n="studio.stopBtn">Dừng</span>
+                </button>
+                <button id="clearBtn" class="btn btn-ghost" data-i18n="studio.clearBtn">Xóa</button>
+              </div>
+              <div class="action-right">
+                <button id="loadModelBtn" class="btn btn-secondary">
+                  <span id="loadModelBtnText" data-i18n="studio.loadBtn">Nạp CUDA Engine</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card output-card">
+            <div class="card-header output-header">
+              <div class="output-title-group">
+                <h2 class="card-title" data-i18n="studio.outputTitle">Đầu ra Streaming thời gian thực</h2>
+                <span id="phaseBadge" class="phase-pill phase-idle">IDLE</span>
+                <span id="verifiedReplayBadge" class="verified-pill hidden" data-i18n="studio.verifiedSmoke">Khớp Smoke Test gốc</span>
+              </div>
+              <div class="output-live-metrics mono">
+                <span><small>TOK</small> <strong id="liveTokCount">0</strong></span>
+                <span><small>SPEED</small> <strong id="liveSpeed">0.00</strong> <small>tok/s</small></span>
+                <span><small>TIME</small> <strong id="liveElapsed">0.00</strong><small>s</small></span>
+                <button id="copyOutputBtn" class="btn-icon" title="Copy output">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="5" y="5" width="8" height="8" rx="1.5"/><path d="M3 11V3.5A1.5 1.5 0 0 1 4.5 2H11"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="ctx-bar-wrap">
+              <div class="ctx-bar-labels">
+                <span data-i18n="studio.ctxLabel">Bộ nhớ ngữ cảnh KV Cache (giới hạn 48 KB smem)</span>
+                <span class="mono" id="ctxUsageText">0 + 0 / 1,408 tokens (0.0%)</span>
+              </div>
+              <div class="ctx-track">
+                <div id="ctxPromptFill" class="ctx-fill ctx-prompt" style="width: 0%"></div>
+                <div id="ctxGenFill" class="ctx-fill ctx-gen" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div id="outputViewport" class="output-viewport">
+              <div id="outputPlaceholder" class="output-placeholder" data-i18n="studio.placeholder">
+                Chọn một mẫu nhanh (ví dụ Smoke Test: Natalia Clips) hoặc nhập prompt rồi nhấn “Chạy Greedy Decode” để xem token streaming và thông số phần cứng Jetson.
+              </div>
+              <div id="outputContent" class="output-content hidden">
+                <span id="outputPromptEcho" class="output-prompt-echo"></span><span id="outputGenerated" class="output-generated"></span><span id="streamCursor" class="stream-cursor hidden"></span>
+              </div>
+            </div>
+
+            <div id="historySection" class="history-section hidden">
+              <div class="history-header">
+                <span data-i18n="studio.historyTitle">Lịch sử phiên chạy (nhấn để xem lại)</span>
+                <span id="historyCount" class="mono">0 runs</span>
+              </div>
+              <div id="historyList" class="history-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="studio-telemetry">
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-emerald">
+              <div class="kpi-label" data-i18n="kpi.speed">Tốc độ Decode</div>
+              <div class="kpi-value mono"><span id="kpiTokS">21.16</span><span class="kpi-unit">tok/s</span></div>
+              <div class="kpi-sub mono" id="kpiMsTok">47.3 ms/tok • Prefill 1.899s</div>
+            </div>
+
+            <div class="kpi-card kpi-cyan">
+              <div class="kpi-label" data-i18n="kpi.bits">Bit đọc thực tế (Body)</div>
+              <div class="kpi-value mono"><span id="kpiBodyBits">2.55</span><span class="kpi-unit">b/w</span></div>
+              <div class="kpi-sub mono" id="kpiBitsCompare">Ngân sách 2.50 • giảm 6.3× vs FP16</div>
+            </div>
+
+            <div class="kpi-card kpi-amber">
+              <div class="kpi-label" data-i18n="kpi.energy">Năng lượng toàn mạch</div>
+              <div class="kpi-value mono"><span id="kpiJTok">0.803</span><span class="kpi-unit">J/tok</span></div>
+              <div class="kpi-sub mono" id="kpiPowerW">VDD_IN 16.98 W</div>
+            </div>
+
+            <div class="kpi-card kpi-slate">
+              <div class="kpi-label" data-i18n="kpi.memory">Bộ nhớ GPU / DRAM</div>
+              <div class="kpi-value mono"><span id="kpiGpuGB">2.29</span><span class="kpi-unit">GB</span></div>
+              <div class="kpi-sub mono" id="kpiBoardDram">DRAM mạch 5,664 / 8,192 MB</div>
+            </div>
+          </div>
+
+          <div class="card compact-card">
+            <div class="card-header compact-header">
+              <div>
+                <h3 class="card-title-sm" data-i18n="tel.sparkTitle">Biểu đồ tốc độ Token thời gian thực</h3>
+                <p class="card-subtitle-sm" data-i18n="tel.sparkSub">So với đường chuẩn Jetson (21.16 smoke / 18.53 KV-512)</p>
+              </div>
+              <span id="sparkSourceBadge" class="mini-badge mono">SMOKE REF</span>
+            </div>
+            <div class="sparkline-box">
+              <svg id="sparklineSvg" viewBox="0 0 380 124" class="sparkline-svg" role="img" aria-label="Live token throughput chart"></svg>
+            </div>
+          </div>
+
+          <div class="card compact-card">
+            <div class="card-header compact-header">
+              <div>
+                <h3 class="card-title-sm" data-i18n="tel.bwTitle">Hiệu quả Bit-Width / Băng thông đọc</h3>
+                <p class="card-subtitle-sm" data-i18n="tel.bwSub">Số bit đọc từ DRAM trên mỗi trọng số mỗi token</p>
+              </div>
+            </div>
+            <div id="bitwidthBars" class="bw-bars"></div>
+          </div>
+
+          <div class="card compact-card">
+            <div class="card-header compact-header">
+              <div>
+                <h3 class="card-title-sm" data-i18n="tel.rawTitle">Thông số đo từ dynaslice/runner.py</h3>
+                <p class="card-subtitle-sm" id="statsSourceNote" data-i18n="tel.rawSub">Đang hiển thị số liệu chuẩn từ smoke.json</p>
+              </div>
+              <button id="copyStatsBtn" class="btn-mini mono">Copy JSON</button>
+            </div>
+            <div id="statsTable" class="stats-grid mono"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: BENCHMARKS & ACCURACY -->
+    <section id="tab-benchmarks" class="tab-panel">
+      <div class="hero-strip">
+        <div class="hero-strip-main">
+          <h1 class="section-heading" data-i18n="bench.heading">Kết quả thực nghiệm trên NVIDIA Jetson Orin Nano Super</h1>
+          <p class="section-desc" data-i18n="bench.desc">
+            Toàn bộ thông số được đọc trực tiếp từ bundle_manifest.json, smoke.json và kết quả đánh giá 3 calibration seeds của dự án DynaSlice.
+          </p>
+        </div>
+        <div class="hw-pills mono" id="benchHwPills"></div>
+      </div>
+
+      <div class="bench-summary-grid" id="benchSummaryGrid"></div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" data-i18n="bench.accTitle">Chất lượng mô hình: DynaSlice@2.5 vs FP16</h2>
+              <p class="card-subtitle" data-i18n="bench.accSub">Greedy decoding, 256 new tokens, trung bình ± SD trên 3 seeds (bundle là seed 0)</p>
+            </div>
+          </div>
+          <div id="accuracyChartWrap" class="chart-wrap"></div>
+          <div id="accuracyCards" class="acc-cards"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" data-i18n="bench.hwTitle">Hiệu năng &amp; Năng lượng trên mạch Jetson</h2>
+              <p class="card-subtitle" data-i18n="bench.hwSub">So sánh Benchmark (KV depth 512–543) và Smoke Test (128 new tokens)</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="benchComparisonTable"></table>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" data-i18n="bench.fidTitle">Kiểm chứng độ chính xác số học (CUDA vs PyTorch T4)</h2>
+              <p class="card-subtitle" data-i18n="bench.fidSub">Kiểm tra chéo từng lớp và khớp 100% đầu ra greedy trên Jetson</p>
+            </div>
+            <span class="verified-pill mono">ALL CHECKS PASS</span>
+          </div>
+          <div id="fidelityGrid" class="fidelity-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" data-i18n="bench.quantTitle">Thông số lượng tử hóa Off-Device (Tesla T4)</h2>
+              <p class="card-subtitle" data-i18n="bench.quantSub">Calibration 64×512 WikiText-2 train • Thời gian nén 659.6 giây</p>
+            </div>
+          </div>
+          <div id="quantTelemetryGrid" class="quant-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: HOW IT WORKS -->
+    <section id="tab-visualizer" class="tab-panel">
+      <div class="hero-strip">
+        <div class="hero-strip-main">
+          <h1 class="section-heading" data-i18n="viz.heading">Mô phỏng trực quan cơ chế DynaSlice &amp; CUDA Graph</h1>
+          <p class="section-desc" data-i18n="viz.desc">
+            Minh họa trực tiếp cách kernel prologue_ds_k phân bổ động độ sâu 0 / 2 / 4 / 6 bit trên từng nhóm 128 kênh kích hoạt, giúp giảm ~6.4× băng thông đọc DRAM.
+          </p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" data-i18n="viz.simTitle">Bộ mô phỏng 1 nhóm 128 kênh (prologue_ds_k • gemv_cm_k)</h2>
+            <p class="card-subtitle" data-i18n="viz.simSub">
+              32 kênh đầu (25.08% = n_heavy) được phép đọc tới 6-bit (W_r2); các kênh còn lại giới hạn tối đa 4-bit; kênh có score thấp bị bỏ qua (0-bit) nhờ warp ballot compaction.
+            </p>
+          </div>
+          <div class="viz-actions">
+            <button id="vizNextTokBtn" class="btn btn-secondary btn-sm" data-i18n="viz.nextTok">Sinh Token kế tiếp</button>
+            <button id="vizAutoBtn" class="btn btn-primary btn-sm" data-i18n="viz.autoPlay">Tự động chạy</button>
+          </div>
+        </div>
+
+        <div class="viz-controls">
+          <div class="control-item">
+            <div class="control-label-row">
+              <label for="vizBudgetSlider" data-i18n="viz.budgetLabel">Ngân sách bit đọc mục tiêu (bits/weight)</label>
+              <span id="vizBudgetVal" class="mono control-val">2.50 b/w</span>
+            </div>
+            <input id="vizBudgetSlider" type="range" min="1.5" max="4.0" step="0.05" value="2.50" />
+          </div>
+          <div class="control-item">
+            <div class="control-label-row">
+              <label for="vizOutlierSlider" data-i18n="viz.outlierLabel">Mức tập trung Outlier (Top-5% năng lượng ~60.3%)</label>
+              <span id="vizOutlierVal" class="mono control-val">60%</span>
+            </div>
+            <input id="vizOutlierSlider" type="range" min="25" max="85" step="5" value="60" />
+          </div>
+          <div class="viz-legend">
+            <span class="leg-item"><i class="swatch sw-0"></i> 0b <small data-i18n="viz.skip">Bỏ qua</small></span>
+            <span class="leg-item"><i class="swatch sw-2"></i> 2b <small>W_s2</small></span>
+            <span class="leg-item"><i class="swatch sw-4"></i> 4b <small>+W_b2,b3</small></span>
+            <span class="leg-item"><i class="swatch sw-6"></i> 6b <small>+W_r2 (heavy)</small></span>
+          </div>
+        </div>
+
+        <div class="channel-canvas-wrap">
+          <div class="channel-zone-labels mono">
+            <span class="zone-heavy">◄── Heavy-Tail Channels [0..31] (n_heavy ≈ 25.08%, max 6-bit) ──►</span>
+            <span class="zone-regular">◄── Standard Channels [32..127] (capped at 4-bit) ──►</span>
+          </div>
+          <svg id="channelSimSvg" viewBox="0 0 960 220" class="channel-svg" role="img" aria-label="128-channel dynamic bit-depth allocation"></svg>
+        </div>
+
+        <div class="viz-metrics-row" id="vizMetricsRow"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" data-i18n="viz.pipeTitle">Kiến trúc 1 CUDA Graph / Token (engine.py &amp; kernels.cu)</h2>
+            <p class="card-subtitle" data-i18n="viz.pipeSub">Nhấn vào từng khối kernel để xem chi tiết cấu trúc thực thi trên Jetson sm_87</p>
+          </div>
+          <span class="mini-badge mono">dynaslice_e2e_v19</span>
+        </div>
+
+        <div class="pipeline-diagram" id="pipelineDiagram"></div>
+        <div class="pipeline-detail" id="pipelineDetail"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: WEIGHTS & DEPLOY -->
+    <section id="tab-deploy" class="tab-panel">
+      <div class="hero-strip">
+        <div class="hero-strip-main">
+          <h1 class="section-heading" data-i18n="dep.heading">Kiểm tra Weights &amp; Hướng dẫn chạy trên Jetson</h1>
+          <p class="section-desc" data-i18n="dep.desc">
+            Trạng thái môi trường hiện tại, mã kiểm tra SHA-256 của 12 tệp bundle và lệnh khởi chạy chính thức trên Jetson Orin Nano.
+          </p>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" data-i18n="dep.envTitle">Chẩn đoán môi trường hiện tại</h2>
+              <p class="card-subtitle" data-i18n="dep.envSub">Tự động nhận diện CUDA / PyTorch / trọng số để chuyển đổi Live ↔ Simulation</p>
+            </div>
+          </div>
+          <div id="envDiagList" class="diag-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" data-i18n="dep.cmdTitle">Khởi chạy nhanh trên Jetson Orin Nano</h2>
+              <p class="card-subtitle" data-i18n="dep.cmdSub">Sử dụng đúng venv ~/.cache/dynaslice-venv, không cần cài thêm thư viện web</p>
+            </div>
+          </div>
+          <div class="cmd-blocks">
+            <div class="cmd-block">
+              <div class="cmd-block-head">
+                <span data-i18n="dep.cmdUi">1. Chạy giao diện Demo Web UI (khuyên dùng)</span>
+                <button class="btn-mini copy-cmd-btn" data-cmd="cmdUiCode">Copy</button>
+              </div>
+              <pre id="cmdUiCode" class="cmd-code mono">sudo jetson_clocks   # tùy chọn: khóa xung như lúc benchmark
+./start.sh --host 0.0.0.0 --port 8080 --preload</pre>
+            </div>
+
+            <div class="cmd-block">
+              <div class="cmd-block-head">
+                <span data-i18n="dep.cmdCli">2. Chạy dòng lệnh CLI (dynaslice/runner.py)</span>
+                <button class="btn-mini copy-cmd-btn" data-cmd="cmdCliCode">Copy</button>
+              </div>
+              <pre id="cmdCliCode" class="cmd-code mono">source ~/.cache/dynaslice-venv/bin/activate
+export CUDA_HOME=/usr/local/cuda PATH=/usr/local/cuda/bin:$PATH TORCH_CUDA_ARCH_LIST=8.7
+python3 dynaslice/runner.py --weights-dir ./weights \
+  --prompt "Question: Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. How many clips did Natalia sell altogether in April and May? Answer:" \
+  --max-new-tokens 128 --stop "Question:"</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title" data-i18n="dep.manifestTitle">Danh mục tệp &amp; SHA-256 (dynaslice/bundle_manifest.json)</h2>
+            <p class="card-subtitle" id="manifestMetaSub"></p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="manifestTable"></table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner mono">
+      <span>DynaSlice Edge LLM Demo</span>
+      <span>•</span>
+      <span>Qwen/Qwen2.5-3B (seed 0, 2.5 read bits)</span>
+      <span>•</span>
+      <span>Zero-dependency Python SSE Server</span>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
