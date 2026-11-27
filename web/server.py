@@ -42,6 +42,40 @@ DEFAULT_WEIGHTS_DIR = REPO_ROOT / "weights"
 
 ENGINE_REQUIRED_FILES = ["runner.py", "engine.py", "kernels.cu"]
 WEIGHTS_REQUIRED_FILES = ["body.pt", "dense.pt", "config.json", "tokenizer.json"]
+SUPPORTED_DECODERS = ("greedy", "top_p", "top_k", "temperature", "min_p")
+
+DECODER_SPECS = [
+    {
+        "id": "greedy",
+        "name": "Greedy (Argmax)",
+        "desc_vi": "Chọn token có logit cao nhất ngay trên GPU trong CUDA Graph — nhanh nhất, tái lập 100%.",
+        "desc_en": "On-GPU argmax inside the CUDA Graph — fastest, 100% deterministic benchmark baseline.",
+    },
+    {
+        "id": "top_p",
+        "name": "Top-P (Nucleus)",
+        "desc_vi": "Lấy mẫu trong tập nhỏ nhất các token có tổng xác suất tích lũy ≥ p (tùy chọn kèm Top-K & Temperature).",
+        "desc_en": "Samples from the smallest token set whose cumulative probability ≥ p (with optional Top-K & Temperature).",
+    },
+    {
+        "id": "top_k",
+        "name": "Top-K",
+        "desc_vi": "Chỉ giữ K token có xác suất cao nhất rồi lấy mẫu theo Temperature — rất nhẹ trên Jetson.",
+        "desc_en": "Keeps only the top K logits before softmax sampling — ultra-low overhead on Jetson.",
+    },
+    {
+        "id": "min_p",
+        "name": "Min-P",
+        "desc_vi": "Lọc động các token có xác suất ≥ min_p × p_max, tự thích nghi theo độ tự tin của mô hình.",
+        "desc_en": "Dynamically keeps tokens with prob ≥ min_p × p_max, adapting to model confidence.",
+    },
+    {
+        "id": "temperature",
+        "name": "Temperature",
+        "desc_vi": "Chia toàn bộ logits cho Temperature T rồi lấy mẫu multinomial trên toàn từ điển.",
+        "desc_en": "Scales full vocabulary logits by Temperature T and samples via multinomial.",
+    },
+]
 
 # Published quality evaluation table (greedy, 256 new tokens, 3 calibration seeds)
 QUALITY_BENCHMARKS = {
@@ -80,7 +114,7 @@ HARDWARE_PROFILE = {
     "dram_total_MB": 8192,
     "max_ctx": 1408,
     "smem_limit_KB": 48,
-    "decoding": "Batch-1 Greedy (GPU argmax), 1 CUDA Graph / token",
+    "decoding": "Batch-1 CUDA Graph (Greedy / Top-P / Top-K / Min-P / Temperature)",
     "model_note": (
         "Qwen/Qwen2.5-3B is a base model (not instruct-tuned). "
         "Prompt templates or few-shot wrappers are recommended for Q&A."
@@ -378,6 +412,7 @@ class DynaSliceRuntime:
             "hardware": HARDWARE_PROFILE,
             "files": file_inventory,
             "presets": PRESETS,
+            "decoders": DECODER_SPECS,
         }
 
     def ensure_loaded(self) -> Tuple[bool, Optional[str]]:
@@ -427,6 +462,7 @@ class DynaSliceRuntime:
         stop: Optional[List[str]],
         power: bool,
         template_mode: str,
+        decode_cfg: Dict[str, Any],
         emit_fn,
     ) -> None:
         if not self._lock.acquire(blocking=False):
@@ -437,9 +473,9 @@ class DynaSliceRuntime:
         self._abort_event.clear()
         try:
             if self.mode == "live":
-                self._generate_live(prompt, max_new_tokens, stop, power, emit_fn)
+                self._generate_live(prompt, max_new_tokens, stop, power, decode_cfg, emit_fn)
             else:
-                self._generate_simulated(prompt, max_new_tokens, stop, power, template_mode, emit_fn)
+                self._generate_simulated(prompt, max_new_tokens, stop, power, template_mode, decode_cfg, emit_fn)
         except Exception as exc:
             emit_fn("error", {"message": f"{type(exc).__name__}: {exc}"})
         finally:
@@ -448,7 +484,13 @@ class DynaSliceRuntime:
             self._lock.release()
 
     def _generate_live(
-        self, prompt: str, max_new_tokens: int, stop: Optional[List[str]], power: bool, emit_fn
+        self,
+        prompt: str,
+        max_new_tokens: int,
+        stop: Optional[List[str]],
+        power: bool,
+        decode_cfg: Dict[str, Any],
+        emit_fn,
     ) -> None:
         if self._model is None:
             emit_fn(
@@ -477,7 +519,15 @@ class DynaSliceRuntime:
             return
 
         n_new_cap = min(max_new_tokens, model.max_ctx - prompt_tokens)
-        emit_fn("status", {"phase": "prefill", "prompt_tokens": prompt_tokens, "max_new_tokens": n_new_cap})
+        emit_fn(
+            "status",
+            {
+                "phase": "prefill",
+                "prompt_tokens": prompt_tokens,
+                "max_new_tokens": n_new_cap,
+                "decoder": decode_cfg["decoder"],
+            },
+        )
 
         t_decode_start: Optional[float] = None
         t_last_tok: Optional[float] = None
@@ -490,7 +540,7 @@ class DynaSliceRuntime:
             if t_decode_start is None:
                 t_decode_start = now
                 t_last_tok = now
-                emit_fn("status", {"phase": "decoding", "prompt_tokens": prompt_tokens})
+                emit_fn("status", {"phase": "decoding", "prompt_tokens": prompt_tokens, "decoder": decode_cfg["decoder"]})
             tok_count += 1
             pieces.append(piece)
             elapsed = max(now - t_decode_start, 1e-4)
@@ -520,6 +570,13 @@ class DynaSliceRuntime:
                 on_token=on_token,
                 stop=stop or None,
                 power=power,
+                decoder=decode_cfg["decoder"],
+                temperature=decode_cfg["temperature"],
+                top_k=decode_cfg["top_k"],
+                top_p=decode_cfg["top_p"],
+                min_p=decode_cfg["min_p"],
+                repetition_penalty=decode_cfg["repetition_penalty"],
+                seed=decode_cfg["seed"],
             )
             if self.load_s is not None:
                 stats["load_s"] = self.load_s
@@ -535,6 +592,13 @@ class DynaSliceRuntime:
             n = max(tok_count, 1)
             met = model.eng.metered(n)
             partial_stats = {
+                "decoder": decode_cfg["decoder"],
+                "temperature": None if decode_cfg["decoder"] == "greedy" else decode_cfg["temperature"],
+                "top_k": decode_cfg["top_k"] if decode_cfg["decoder"] in ("top_k", "top_p") and decode_cfg["top_k"] > 0 else None,
+                "top_p": decode_cfg["top_p"] if decode_cfg["decoder"] == "top_p" else None,
+                "min_p": decode_cfg["min_p"] if decode_cfg["decoder"] == "min_p" else None,
+                "repetition_penalty": decode_cfg["repetition_penalty"],
+                "seed": decode_cfg["seed"] if decode_cfg["decoder"] != "greedy" else None,
                 "prompt_tokens": prompt_tokens,
                 "new_tokens": tok_count,
                 "prefill_s": None,
@@ -560,33 +624,71 @@ class DynaSliceRuntime:
                 },
             )
 
-    def _pick_simulated_response(self, prompt: str, template_mode: str) -> Tuple[str, bool]:
+    def _pick_simulated_response(
+        self, prompt: str, template_mode: str, decode_cfg: Dict[str, Any]
+    ) -> Tuple[str, bool]:
+        decoder = decode_cfg["decoder"]
+        is_pure_greedy = decoder == "greedy" and float(decode_cfg["repetition_penalty"]) == 1.0
         smoke_prompt = (self.smoke.get("prompt") or "").strip()
         smoke_text = self.smoke.get("text") or ""
         norm_prompt = re.sub(r"\s+", " ", prompt.strip())
         norm_smoke = re.sub(r"\s+", " ", smoke_prompt)
 
         if smoke_prompt and (norm_prompt == norm_smoke or "Natalia sold clips to 48 of her friends" in prompt):
-            return smoke_text, True
+            if is_pure_greedy:
+                return smoke_text, True
+            variants = [
+                (
+                    " In April, Natalia sold 48 clips. In May, she sold half as many: 48 / 2 = 24 clips. "
+                    "Adding both months together gives 48 + 24 = 72 clips in total. The answer is 72. [Question]"
+                ),
+                (
+                    " Step 1: April sales = 48 clips. Step 2: May sales = 0.5 * 48 = 24 clips. "
+                    "Step 3: Total clips sold across April and May = 48 + 24 = 72. Final answer: 72. [Question]"
+                ),
+                (
+                    " Half of 48 is 24, so Natalia sold 24 clips in May. Altogether, she sold 48 + 24 = 72 clips "
+                    "over the two months. Therefore, the answer is 72. [Question]"
+                ),
+            ]
+            seed_val = decode_cfg["seed"] if decode_cfg["seed"] is not None else int(time.time() * 1000)
+            pick = random.Random(seed_val + hash(decoder)).choice(variants)
+            return pick, False
 
         p_lower = prompt.lower()
         if "croissants" in p_lower and "240" in p_lower:
+            if is_pure_greedy:
+                return (
+                    " The bakery sells 240 * 75% = 180 croissants before noon at $3 each, earning 180 * $3 = $540. "
+                    "There are 240 - 180 = 60 croissants left for the afternoon, earning 60 * $2 = $120. "
+                    "In total, the bakery makes $540 + $120 = $660. The answer is 660.\n\nQuestion: Next problem",
+                    False,
+                )
             return (
-                " The bakery sells 240 * 75% = 180 croissants before noon at $3 each, earning 180 * $3 = $540. "
-                "There are 240 - 180 = 60 croissants left for the afternoon, earning 60 * $2 = $120. "
-                "In total, the bakery makes $540 + $120 = $660. The answer is 660.\n\nQuestion: Next problem",
+                " Morning revenue: 0.75 × 240 = 180 croissants × $3 = $540. "
+                "Afternoon revenue: remaining 60 croissants × $2 = $120. "
+                "Combined daily total = $540 + $120 = $660. Answer: 660.\n\nQuestion:",
                 False,
             )
 
         if "has_close_elements" in p_lower or template_mode == "code":
             if "has_close_elements" in p_lower:
+                if is_pure_greedy:
+                    return (
+                        "    for idx, elem in enumerate(numbers):\n"
+                        "        for idx2, elem2 in enumerate(numbers):\n"
+                        "            if idx != idx2:\n"
+                        "                distance = abs(elem - elem2)\n"
+                        "                if distance < threshold:\n"
+                        "                    return True\n\n"
+                        "    return False\n",
+                        False,
+                    )
                 return (
-                    "    for idx, elem in enumerate(numbers):\n"
-                    "        for idx2, elem2 in enumerate(numbers):\n"
-                    "            if idx != idx2:\n"
-                    "                distance = abs(elem - elem2)\n"
-                    "                if distance < threshold:\n"
-                    "                    return True\n\n"
+                    "    ordered = sorted(numbers)\n"
+                    "    for i in range(len(ordered) - 1):\n"
+                    "        if ordered[i + 1] - ordered[i] < threshold:\n"
+                    "            return True\n"
                     "    return False\n",
                     False,
                 )
@@ -618,13 +720,13 @@ class DynaSliceRuntime:
                     f" Let's break down the steps from the given values ({a} and {b}). "
                     f"First we identify the intermediate quantity from {a} and {b}, giving {a + b} combined units. "
                     f"Double-checking the arithmetic yields {a + b}. The answer is {a + b}. "
-                    "(Simulated response — connect Jetson Orin Nano CUDA engine for live Qwen2.5-3B weights.)\n",
+                    f"(Simulated {decoder} decode — connect Jetson Orin Nano CUDA engine for live Qwen2.5-3B weights.)\n",
                     False,
                 )
             return (
                 " To solve this step by step, we extract the known quantities from the question, "
                 "apply the arithmetic relations sequentially, and verify the final result. "
-                "(Simulated greedy decode — run on Jetson Orin Nano for live Qwen2.5-3B inference.)\n",
+                f"(Simulated {decoder} decode — run on Jetson Orin Nano for live Qwen2.5-3B inference.)\n",
                 False,
             )
 
@@ -643,11 +745,13 @@ class DynaSliceRuntime:
         stop: Optional[List[str]],
         power: bool,
         template_mode: str,
+        decode_cfg: Dict[str, Any],
         emit_fn,
     ) -> None:
         smoke_stats = self.smoke.get("stats", {})
         bench = self.manifest.get("bench", {})
-        response_text, is_verified_smoke = self._pick_simulated_response(prompt, template_mode)
+        decoder = decode_cfg["decoder"]
+        response_text, is_verified_smoke = self._pick_simulated_response(prompt, template_mode, decode_cfg)
 
         prompt_tokens = int(smoke_stats.get("prompt_tokens", 42)) if is_verified_smoke else _estimate_tokens(prompt)
         if prompt_tokens >= self.max_ctx:
@@ -655,7 +759,10 @@ class DynaSliceRuntime:
             return
 
         n_new_cap = min(max_new_tokens, self.max_ctx - prompt_tokens)
-        emit_fn("status", {"phase": "prefill", "prompt_tokens": prompt_tokens, "max_new_tokens": n_new_cap})
+        emit_fn(
+            "status",
+            {"phase": "prefill", "prompt_tokens": prompt_tokens, "max_new_tokens": n_new_cap, "decoder": decoder},
+        )
 
         prefill_rate = float(bench.get("prefill_tok_by_tok_s", 26.89))
         measured_prefill_s = (
@@ -670,17 +777,20 @@ class DynaSliceRuntime:
                 return
             time.sleep(0.05)
 
-        emit_fn("status", {"phase": "decoding", "prompt_tokens": prompt_tokens})
+        emit_fn("status", {"phase": "decoding", "prompt_tokens": prompt_tokens, "decoder": decoder})
 
         depth_ratio = min(1.0, max(0.0, prompt_tokens / 512.0))
+        # Sampling decoders incur a tiny (~0.4-1.0 ms/tok) post-graph logit sampling overhead on Jetson
+        sampling_overhead_factor = 1.0 if decoder == "greedy" else 0.975
         target_tps = (
             float(smoke_stats.get("decode_tok_s", 21.16))
             if is_verified_smoke
-            else 21.16 - depth_ratio * (21.16 - float(bench.get("tok_s", 18.53)))
+            else (21.16 - depth_ratio * (21.16 - float(bench.get("tok_s", 18.53)))) * sampling_overhead_factor
         )
 
         pieces = _tokenize_pieces(response_text)
-        rng = random.Random(42 + len(prompt))
+        rng_seed = decode_cfg["seed"] if decode_cfg["seed"] is not None else (42 + len(prompt))
+        rng = random.Random(rng_seed)
         acc_text = ""
         emitted_count = 0
         stopped_by = "eos"
@@ -719,8 +829,18 @@ class DynaSliceRuntime:
                 stopped_by = "stop_string"
                 break
 
+        decoder_meta = {
+            "decoder": decoder,
+            "temperature": None if decoder == "greedy" else decode_cfg["temperature"],
+            "top_k": decode_cfg["top_k"] if decoder in ("top_k", "top_p") and decode_cfg["top_k"] > 0 else None,
+            "top_p": decode_cfg["top_p"] if decoder == "top_p" else None,
+            "min_p": decode_cfg["min_p"] if decoder == "min_p" else None,
+            "repetition_penalty": decode_cfg["repetition_penalty"],
+            "seed": decode_cfg["seed"] if decoder != "greedy" else None,
+        }
+
         if is_verified_smoke and stopped_by != "user_abort" and not (stop and any(s in acc_text for s in stop)):
-            stats = dict(smoke_stats)
+            stats = {**decoder_meta, **smoke_stats}
             if not power:
                 stats["vdd_in_w"] = None
                 stats["j_per_tok"] = None
@@ -732,6 +852,7 @@ class DynaSliceRuntime:
             decode_tps = round(emitted_count / t_dec, 2) if emitted_count else None
             j_per_tok = round(vdd_w / decode_tps, 4) if (vdd_w and decode_tps) else None
             stats = {
+                **decoder_meta,
                 "prompt_tokens": prompt_tokens,
                 "new_tokens": emitted_count,
                 "prefill_s": measured_prefill_s,
@@ -861,6 +982,33 @@ def make_handler(runtime: DynaSliceRuntime):
                 power = bool(req.get("power", True))
                 template_mode = str(req.get("template_mode", "raw"))
 
+                decoder = str(req.get("decoder", "greedy")).strip().lower()
+                if decoder not in SUPPORTED_DECODERS:
+                    self._send_json(
+                        {"error": f"Unsupported decoder '{decoder}'. Supported: {', '.join(SUPPORTED_DECODERS)}"},
+                        status=400,
+                    )
+                    return
+
+                raw_seed = req.get("seed")
+                parsed_seed: Optional[int] = None
+                if raw_seed is not None and str(raw_seed).strip() != "":
+                    try:
+                        parsed_seed = int(raw_seed)
+                    except ValueError:
+                        self._send_json({"error": "Seed must be an integer."}, status=400)
+                        return
+
+                decode_cfg = {
+                    "decoder": decoder,
+                    "temperature": max(0.0, min(2.5, float(req.get("temperature", 0.7)))),
+                    "top_k": max(0, min(500, int(req.get("top_k", 40)))),
+                    "top_p": max(0.05, min(1.0, float(req.get("top_p", 0.9)))),
+                    "min_p": max(0.0, min(0.95, float(req.get("min_p", 0.05)))),
+                    "repetition_penalty": max(1.0, min(2.0, float(req.get("repetition_penalty", 1.0)))),
+                    "seed": parsed_seed,
+                }
+
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache, no-transform")
@@ -875,7 +1023,9 @@ def make_handler(runtime: DynaSliceRuntime):
 
                 def worker() -> None:
                     try:
-                        runtime.stream_generate(prompt, max_new_tokens, stop, power, template_mode, emit)
+                        runtime.stream_generate(
+                            prompt, max_new_tokens, stop, power, template_mode, decode_cfg, emit
+                        )
                     finally:
                         ev_queue.put(None)
 

@@ -13,8 +13,12 @@
       "nav.visualizer": "Cách hoạt động",
       "nav.deploy": "Weights & Deploy",
       "studio.baseNote": "Base model (dùng template cho Q&A)",
-      "studio.graphNote": "1 CUDA Graph / token",
+      "studio.graphNote": "1 CUDA Graph / token (Greedy • Top-P • Top-K • Min-P)",
       "studio.smemNote": "(48 KB GQA smem)",
+      "dec.title": "Chiến lược giải mã (Decoder)",
+      "dec.repPenalty": "Repetition Penalty",
+      "dec.seed": "Seed (tùy chọn)",
+      "dec.greedyFast": "GPU argmax trong CUDA Graph • 0 overhead • Khớp 32/32 benchmark",
       "studio.simBanner": "Chế độ mô phỏng từ số liệu đo thật (smoke.json & manifest) — tự động chạy CUDA thật khi triển khai trên Jetson.",
       "studio.promptTitle": "Cấu hình Prompt & Template",
       "studio.promptSub": "Chọn mẫu phù hợp cho base model hoặc nhập trực tiếp",
@@ -87,8 +91,12 @@
       "nav.visualizer": "How It Works",
       "nav.deploy": "Weights & Deploy",
       "studio.baseNote": "Base model (uses prompt templates for Q&A)",
-      "studio.graphNote": "1 CUDA Graph / token",
+      "studio.graphNote": "1 CUDA Graph / token (Greedy • Top-P • Top-K • Min-P)",
       "studio.smemNote": "(48 KB GQA smem)",
+      "dec.title": "Decoding Strategy (Decoder)",
+      "dec.repPenalty": "Repetition Penalty",
+      "dec.seed": "Seed (optional)",
+      "dec.greedyFast": "On-GPU argmax inside CUDA Graph • 0 overhead • 32/32 benchmark match",
       "studio.simBanner": "Simulation / Replay mode grounded in real Jetson measurements (smoke.json & manifest) — switches to live CUDA automatically on Jetson.",
       "studio.promptTitle": "Prompt & Base-Model Template",
       "studio.promptSub": "Choose a structured wrapper for Qwen2.5-3B base or edit raw text directly",
@@ -220,6 +228,7 @@
     lang: "vi",
     activeTab: "studio",
     templateMode: "math_qa",
+    decoder: "greedy",
     status: null,
     project: null,
     isStreaming: false,
@@ -331,6 +340,7 @@
     });
     renderPresets();
     renderStatusUI();
+    renderDecoderUI();
     if (state.project) {
       renderBenchmarksTab();
       renderDeployTab();
@@ -366,6 +376,7 @@
       renderStatusUI();
       renderPresets();
       selectPreset("smoke_natalia", false);
+      renderDecoderUI();
 
       const smokeStats = (projRes.smoke && projRes.smoke.stats) || null;
       if (smokeStats) {
@@ -472,6 +483,84 @@
     $("ctxUsageText").textContent = `${promptTok} + ${genTok} / ${maxCtx.toLocaleString()} tokens (${pctTotal.toFixed(1)}%)`;
   }
 
+  function getDecoderSummary(cfg) {
+    const d = cfg.decoder || "greedy";
+    if (d === "greedy") {
+      return cfg.repetition_penalty > 1.0 ? `GREEDY • REP ${cfg.repetition_penalty.toFixed(2)}` : "GREEDY";
+    }
+    if (d === "top_p") {
+      return `TOP-P ${cfg.top_p.toFixed(2)} • T=${cfg.temperature.toFixed(2)}`;
+    }
+    if (d === "top_k") {
+      return `TOP-K ${cfg.top_k} • T=${cfg.temperature.toFixed(2)}`;
+    }
+    if (d === "min_p") {
+      return `MIN-P ${cfg.min_p.toFixed(2)} • T=${cfg.temperature.toFixed(2)}`;
+    }
+    return `TEMP ${cfg.temperature.toFixed(2)}`;
+  }
+
+  function readDecoderConfig() {
+    const seedRaw = $("seedInput").value.trim();
+    return {
+      decoder: state.decoder,
+      temperature: parseFloat($("tempRange").value) || 0.7,
+      top_k: parseInt($("topKRange").value, 10) || 0,
+      top_p: parseFloat($("topPRange").value) || 0.9,
+      min_p: parseFloat($("minPRange").value) || 0.05,
+      repetition_penalty: parseFloat($("repPenaltyRange").value) || 1.0,
+      seed: seedRaw === "" ? null : parseInt(seedRaw, 10),
+    };
+  }
+
+  function renderDecoderUI() {
+    const d = state.decoder;
+    qsa("#decoderPills .dec-btn").forEach((b) =>
+      b.classList.toggle("active", b.dataset.decoder === d)
+    );
+
+    const specs = (state.project && state.project.decoders) || [];
+    const found = specs.find((x) => x.id === d);
+    if (found) {
+      $("decoderDesc").textContent = state.lang === "vi" ? found.desc_vi : found.desc_en;
+    }
+
+    const isGreedy = d === "greedy";
+    $("paramTempWrap").classList.toggle("hidden", isGreedy);
+    $("paramTopPWrap").classList.toggle("hidden", d !== "top_p");
+    $("paramTopKWrap").classList.toggle("hidden", d !== "top_k" && d !== "top_p");
+    $("paramMinPWrap").classList.toggle("hidden", d !== "min_p");
+    $("paramSeedWrap").classList.toggle("hidden", isGreedy);
+    $("greedyFastNote").classList.toggle("hidden", !isGreedy);
+
+    const topKRange = $("topKRange");
+    if (d === "top_k") {
+      topKRange.min = "1";
+      if (parseInt(topKRange.value, 10) < 1) topKRange.value = "40";
+      $("topKLabel").textContent = "Top-K";
+    } else if (d === "top_p") {
+      topKRange.min = "0";
+      $("topKLabel").textContent = "Top-K cap (0=off)";
+    }
+
+    $("tempVal").textContent = Number($("tempRange").value).toFixed(2);
+    $("topPVal").textContent = Number($("topPRange").value).toFixed(2);
+    $("topKVal").textContent = topKRange.value === "0" ? "off" : topKRange.value;
+    $("minPVal").textContent = Number($("minPRange").value).toFixed(2);
+    $("repPenaltyVal").textContent = Number($("repPenaltyRange").value).toFixed(2);
+
+    const niceName = {
+      greedy: "Greedy",
+      top_p: "Top-P",
+      top_k: "Top-K",
+      min_p: "Min-P",
+      temperature: "Temperature",
+    }[d];
+    $("runBtnLabel").textContent =
+      state.lang === "vi" ? `Chạy ${niceName} Decode` : `Run ${niceName} Decode`;
+    $("activeDecoderBadge").textContent = getDecoderSummary(readDecoderConfig());
+  }
+
   async function runGeneration() {
     if (state.isStreaming) return;
     const rawInput = $("promptInput").value;
@@ -484,6 +573,7 @@
     const maxNew = parseInt($("maxTokensRange").value, 10) || 128;
     const stop = parseStopInput($("stopStringsInput").value);
     const power = $("powerToggle").checked;
+    const decodeCfg = readDecoderConfig();
 
     state.isStreaming = true;
     state.abortCtrl = new AbortController();
@@ -498,6 +588,7 @@
     $("outputGenerated").textContent = "";
     $("streamCursor").classList.remove("hidden");
     $("verifiedReplayBadge").classList.add("hidden");
+    $("activeDecoderBadge").textContent = getDecoderSummary(decodeCfg);
     $("liveTokCount").textContent = "0";
     $("liveSpeed").textContent = "0.00";
     $("liveElapsed").textContent = "0.00";
@@ -517,6 +608,7 @@
           stop,
           power,
           template_mode: state.templateMode,
+          ...decodeCfg,
         }),
         signal: state.abortCtrl.signal,
       });
@@ -703,12 +795,13 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "history-item";
-      const snippet = h.prompt.replace(/\s+/g, " ").slice(0, 48);
+      const snippet = h.prompt.replace(/\s+/g, " ").slice(0, 44);
+      const decTag = (h.stats.decoder || "greedy").toUpperCase();
       const tps = h.stats.decode_tok_s != null ? `${h.stats.decode_tok_s} tok/s` : "—";
       const bits = h.stats.body_read_bits_per_w != null ? `${h.stats.body_read_bits_per_w.toFixed(2)} b/w` : "—";
       const jtok = h.stats.j_per_tok != null ? `${h.stats.j_per_tok.toFixed(3)} J/t` : "—";
       btn.innerHTML = `
-        <div class="history-item-title">#${state.history.length - i} ${escapeHtml(snippet)}</div>
+        <div class="history-item-title">#${state.history.length - i} [${decTag}] ${escapeHtml(snippet)}</div>
         <div class="history-item-meta mono">${tps} • ${bits} • ${jtok}</div>
       `;
       btn.addEventListener("click", () => {
@@ -717,6 +810,7 @@
         $("outputPromptEcho").textContent = h.prompt;
         $("outputGenerated").textContent = h.text;
         $("verifiedReplayBadge").classList.toggle("hidden", !h.verified);
+        $("activeDecoderBadge").textContent = (h.stats.decoder || "greedy").toUpperCase();
         state.lastOutputText = h.text;
         state.lastStats = h.stats;
         renderTelemetry(h.stats, h.badge);
@@ -799,6 +893,13 @@
       .join("");
 
     const orderedKeys = [
+      "decoder",
+      "temperature",
+      "top_k",
+      "top_p",
+      "min_p",
+      "repetition_penalty",
+      "seed",
       "prompt_tokens",
       "new_tokens",
       "prefill_s",
@@ -815,7 +916,7 @@
       "load_s",
     ];
     $("statsTable").innerHTML = orderedKeys
-      .filter((k) => k in stats)
+      .filter((k) => k in stats && stats[k] !== null)
       .map(
         (k) => `
           <div class="stat-row">
@@ -1457,6 +1558,23 @@
         e.preventDefault();
         runGeneration();
       }
+    });
+
+    qsa("#decoderPills .dec-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.decoder = btn.dataset.decoder;
+        // Set helpful default repetition penalty when switching between greedy and sampling
+        if (state.decoder === "greedy") {
+          $("repPenaltyRange").value = "1.00";
+        } else if ($("repPenaltyRange").value === "1.00") {
+          $("repPenaltyRange").value = "1.10";
+        }
+        renderDecoderUI();
+      });
+    });
+
+    ["tempRange", "topPRange", "topKRange", "minPRange", "repPenaltyRange", "seedInput"].forEach((id) => {
+      $(id).addEventListener("input", renderDecoderUI);
     });
 
     $("maxTokensRange").addEventListener("input", (e) => {

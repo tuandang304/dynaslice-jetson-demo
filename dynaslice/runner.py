@@ -3,20 +3,21 @@
 
 Packed DynaSlice weights + custom CUDA batch-1 decode engine (one CUDA graph per token).
 
+Supported batch-1 decoders (all reusing the same single-token CUDA graph):
+- greedy      : On-GPU argmax inside the CUDA graph (fastest, deterministic benchmark baseline)
+- temperature : Full-vocabulary temperature sampling from graph output logits
+- top_k       : Top-K filtered sampling with temperature
+- top_p       : Nucleus (Top-P) sampling with optional Top-K cap and temperature
+- min_p       : Min-P adaptive probability-threshold sampling with temperature
+All decoders also support optional repetition_penalty (> 1.0) and reproducible random seed.
+
 CLI:
-    python3 dynaslice/runner.py --weights-dir ./weights --prompt "..." --max-new-tokens 128
+    python3 dynaslice/runner.py --weights-dir ./weights --prompt "..." --decoder top_p --temperature 0.7 --top-p 0.9
 
 Python API:
     from dynaslice import load, generate
     model = load("./weights")
-    text, stats = generate(model, prompt, max_new_tokens=128, on_token=print_piece)
-
-Notes:
-- Greedy decoding only (GPU argmax). Batch size 1.
-- Context length = prompt + generated tokens <= max_ctx (capped by the attention kernel's
-  48 KB shared memory limit: 1,408 tokens for Qwen/Qwen2.5-3B).
-- Expected files in weights_dir: body.pt (packed DynaSlice body), dense.pt (FP16 embedding,
-  norms, tied LM head), config.json, generation_config.json, and tokenizer files.
+    text, stats = generate(model, prompt, max_new_tokens=128, decoder="top_p", temperature=0.7, top_p=0.9)
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
 ENGINE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = ENGINE_DIR.parent
 DEFAULT_WEIGHTS_DIR = REPO_ROOT / "weights"
+
+SUPPORTED_DECODERS = ("greedy", "top_p", "top_k", "temperature", "min_p")
 
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
@@ -162,6 +165,81 @@ def load(
     return Model(eng, tok, cfg, eos, resolved_max_ctx)
 
 
+def sample_next_token(
+    logits: Any,
+    *,
+    decoder: str = "greedy",
+    temperature: float = 0.7,
+    top_k: int = 40,
+    top_p: float = 0.9,
+    min_p: float = 0.05,
+    repetition_penalty: float = 1.0,
+    seen_ids: Optional[Set[int]] = None,
+    generator: Any = None,
+) -> int:
+    """Select the next token ID from 1-D float32 vocabulary logits on GPU/CPU."""
+    import torch
+
+    if decoder not in SUPPORTED_DECODERS:
+        raise ValueError(f"Unsupported decoder '{decoder}'. Choose from {SUPPORTED_DECODERS}.")
+
+    scores = logits.float().clone()
+
+    # Standard Keskar et al. / HuggingFace repetition penalty over seen token IDs
+    if repetition_penalty and repetition_penalty != 1.0 and seen_ids:
+        rep = float(repetition_penalty)
+        idx = torch.tensor(list(seen_ids), dtype=torch.long, device=scores.device)
+        vals = scores.index_select(0, idx)
+        vals = torch.where(vals < 0, vals * rep, vals / rep)
+        scores.index_copy_(0, idx, vals)
+
+    if decoder == "greedy" or float(temperature) <= 1e-5:
+        return int(torch.argmax(scores))
+
+    scores = scores / float(temperature)
+
+    if decoder == "top_k":
+        k = max(1, min(int(top_k), scores.numel()))
+        top_vals, top_idx = torch.topk(scores, k)
+        probs = torch.softmax(top_vals, dim=-1)
+        choice = torch.multinomial(probs, num_samples=1, generator=generator)
+        return int(top_idx[choice])
+
+    if decoder == "top_p":
+        p = max(1e-4, min(1.0, float(top_p)))
+        if top_k and 0 < int(top_k) < scores.numel():
+            sorted_logits, sorted_idx = torch.topk(scores, int(top_k), sorted=True)
+        else:
+            sorted_logits, sorted_idx = torch.sort(scores, descending=True)
+        sorted_probs = torch.softmax(sorted_logits, dim=-1)
+        cum_probs = torch.cumsum(sorted_probs, dim=-1)
+        remove_mask = cum_probs > p
+        remove_mask[1:] = remove_mask[:-1].clone()
+        remove_mask[0] = False
+        filtered = sorted_probs.masked_fill(remove_mask, 0.0)
+        total = filtered.sum()
+        if not torch.isfinite(total) or total <= 0:
+            return int(sorted_idx[0])
+        filtered = filtered / total
+        choice = torch.multinomial(filtered, num_samples=1, generator=generator)
+        return int(sorted_idx[choice])
+
+    if decoder == "min_p":
+        mp = max(0.0, min(1.0, float(min_p)))
+        probs = torch.softmax(scores, dim=-1)
+        threshold = probs.max() * mp
+        filtered = torch.where(probs >= threshold, probs, torch.zeros_like(probs))
+        total = filtered.sum()
+        if not torch.isfinite(total) or total <= 0:
+            return int(torch.argmax(scores))
+        filtered = filtered / total
+        return int(torch.multinomial(filtered, num_samples=1, generator=generator))
+
+    # decoder == "temperature"
+    probs = torch.softmax(scores, dim=-1)
+    return int(torch.multinomial(probs, num_samples=1, generator=generator))
+
+
 def generate(
     model: Model,
     prompt: str,
@@ -169,15 +247,39 @@ def generate(
     on_token: Optional[Callable[[str], Any]] = None,
     stop: Optional[Iterable[str]] = None,
     power: bool = True,
+    *,
+    decoder: str = "greedy",
+    temperature: float = 0.7,
+    top_k: int = 40,
+    top_p: float = 0.9,
+    min_p: float = 0.05,
+    repetition_penalty: float = 1.0,
+    seed: Optional[int] = None,
 ) -> Tuple[str, Dict[str, Any]]:
-    """Run batch-1 greedy decoding. Streams incremental text pieces to on_token(piece)."""
+    """Run batch-1 decoding using the captured CUDA graph.
+
+    For `decoder="greedy"` with `repetition_penalty == 1.0`, reads the graph's on-GPU argmax
+    directly with zero extra overhead. For sampling decoders (`temperature`, `top_k`, `top_p`,
+    `min_p`) or repetition penalty, samples from `eng.logits` after each graph replay and writes
+    the chosen token back into `eng.tok` for the next graph replay.
+    """
     import torch
+
+    if decoder not in SUPPORTED_DECODERS:
+        raise ValueError(f"Unsupported decoder '{decoder}'. Choose from {SUPPORTED_DECODERS}.")
 
     eng = model.eng
     stop_list = list(stop) if stop else None
     ids = model.tok(prompt, return_tensors=None)["input_ids"]
     n_new = min(max_new_tokens, model.max_ctx - len(ids))
     assert n_new > 0, f"prompt of {len(ids)} tokens leaves no room in max_ctx={model.max_ctx}"
+
+    use_fast_greedy = decoder == "greedy" and float(repetition_penalty) == 1.0
+    seen_ids: Set[int] = set(ids) if float(repetition_penalty) != 1.0 else set()
+    rng_gen = None
+    if not use_fast_greedy and seed is not None:
+        rng_gen = torch.Generator(device=eng.logits.device)
+        rng_gen.manual_seed(int(seed))
 
     eng.reset(0)
     torch.cuda.synchronize()
@@ -197,9 +299,26 @@ def generate(
         t1 = time.time()
         for _ in range(n_new):
             eng.replay()
-            tok_id = int(eng.tok)  # syncs stream; graph already wrote next input token
+            if use_fast_greedy:
+                tok_id = int(eng.tok)  # syncs stream; graph already wrote next input token
+            else:
+                tok_id = sample_next_token(
+                    eng.logits,
+                    decoder=decoder,
+                    temperature=temperature,
+                    top_k=top_k,
+                    top_p=top_p,
+                    min_p=min_p,
+                    repetition_penalty=repetition_penalty,
+                    seen_ids=seen_ids,
+                    generator=rng_gen,
+                )
             if tok_id in model.eos:
                 break
+            if not use_fast_greedy:
+                eng.tok.fill_(tok_id)  # feed sampled token into next CUDA graph replay
+                if float(repetition_penalty) != 1.0:
+                    seen_ids.add(tok_id)
             out_ids.append(tok_id)
             decoded = model.tok.decode(out_ids, skip_special_tokens=True)
             piece, text = decoded[len(text):], decoded
@@ -216,6 +335,13 @@ def generate(
     median_w = sorted(samples)[len(samples) // 2] if samples else None
 
     stats: Dict[str, Any] = {
+        "decoder": decoder,
+        "temperature": None if decoder == "greedy" else round(float(temperature), 2),
+        "top_k": int(top_k) if decoder in ("top_k", "top_p") and int(top_k) > 0 else None,
+        "top_p": round(float(top_p), 2) if decoder == "top_p" else None,
+        "min_p": round(float(min_p), 2) if decoder == "min_p" else None,
+        "repetition_penalty": round(float(repetition_penalty), 2),
+        "seed": seed if decoder != "greedy" else None,
         "prompt_tokens": len(ids),
         "new_tokens": len(out_ids),
         "prefill_s": round(t_prefill, 3),
@@ -253,11 +379,18 @@ def _vmhwm_mb() -> Optional[int]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="DynaSlice greedy decode CLI runner")
+    ap = argparse.ArgumentParser(description="DynaSlice batch-1 decode CLI runner")
     ap.add_argument("--prompt", required=True, help="Input prompt text")
     ap.add_argument("--weights-dir", type=Path, default=None, help="Directory holding body.pt, dense.pt, and tokenizer")
     ap.add_argument("--max-new-tokens", type=int, default=128)
     ap.add_argument("--max-ctx", type=int, default=None, help="Override max_ctx (capped by kernel limit 1408)")
+    ap.add_argument("--decoder", choices=SUPPORTED_DECODERS, default="greedy", help="Decoding strategy (default: greedy)")
+    ap.add_argument("--temperature", type=float, default=0.7, help="Sampling temperature (> 0)")
+    ap.add_argument("--top-k", type=int, default=40, help="Top-K cutoff for top_k / top_p decoders (0 disables for top_p)")
+    ap.add_argument("--top-p", type=float, default=0.9, help="Nucleus cumulative probability for top_p decoder")
+    ap.add_argument("--min-p", type=float, default=0.05, help="Relative probability floor for min_p decoder")
+    ap.add_argument("--repetition-penalty", type=float, default=1.0, help="Repetition penalty (>= 1.0, 1.0 = off)")
+    ap.add_argument("--seed", type=int, default=None, help="Optional RNG seed for reproducible sampling")
     ap.add_argument("--stop", action="append", help="Stop once this string appears (repeatable)")
     ap.add_argument("--no-power", action="store_true", help="Skip tegrastats power sampling")
     ap.add_argument("--json-out", type=Path, help="Optional JSON output path for {prompt, text, stats}")
@@ -275,6 +408,13 @@ def main() -> None:
         on_token=lambda piece: (sys.stdout.write(piece), sys.stdout.flush()),
         stop=args.stop,
         power=not args.no_power,
+        decoder=args.decoder,
+        temperature=args.temperature,
+        top_k=args.top_k,
+        top_p=args.top_p,
+        min_p=args.min_p,
+        repetition_penalty=args.repetition_penalty,
+        seed=args.seed,
     )
     stats["load_s"] = round(load_s, 1)
     print(f"\n\n[stats] {json.dumps(stats)}", flush=True)

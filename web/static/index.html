@@ -68,7 +68,7 @@
         <div class="info-ribbon-items">
           <span class="chip-info"><strong class="mono">Qwen/Qwen2.5-3B</strong> <span data-i18n="studio.baseNote">Base model (dùng template cho Q&amp;A)</span></span>
           <span class="chip-sep">•</span>
-          <span class="chip-info"><strong class="mono">Batch-1 Greedy</strong> <span data-i18n="studio.graphNote">1 CUDA Graph / token</span></span>
+          <span class="chip-info"><strong class="mono">Batch-1 Multi-Decoder</strong> <span data-i18n="studio.graphNote">1 CUDA Graph / token (Greedy • Top-P • Top-K • Min-P)</span></span>
           <span class="chip-sep">•</span>
           <span class="chip-info"><strong class="mono">max_ctx = 1,408</strong> <span data-i18n="studio.smemNote">(48 KB GQA smem)</span></span>
         </div>
@@ -122,6 +122,76 @@
               <pre id="compiledPromptText" class="compiled-code mono"></pre>
             </details>
 
+            <!-- Decoding Strategy Selector -->
+            <div class="decoder-box">
+              <div class="decoder-head">
+                <div class="decoder-head-left">
+                  <span class="decoder-title" data-i18n="dec.title">Chiến lược giải mã (Decoder)</span>
+                  <span id="decoderDesc" class="decoder-desc"></span>
+                </div>
+                <div class="decoder-pills" id="decoderPills" role="group" aria-label="Decoding strategy">
+                  <button type="button" class="dec-btn active" data-decoder="greedy">Greedy</button>
+                  <button type="button" class="dec-btn" data-decoder="top_p">Top-P</button>
+                  <button type="button" class="dec-btn" data-decoder="top_k">Top-K</button>
+                  <button type="button" class="dec-btn" data-decoder="min_p">Min-P</button>
+                  <button type="button" class="dec-btn" data-decoder="temperature">Temp</button>
+                </div>
+              </div>
+
+              <div class="decoder-params" id="decoderParams">
+                <div class="control-item param-temp hidden" id="paramTempWrap">
+                  <div class="control-label-row">
+                    <label for="tempRange">Temperature</label>
+                    <span id="tempVal" class="mono control-val">0.70</span>
+                  </div>
+                  <input id="tempRange" type="range" min="0.1" max="2.0" step="0.05" value="0.70" />
+                </div>
+
+                <div class="control-item param-topp hidden" id="paramTopPWrap">
+                  <div class="control-label-row">
+                    <label for="topPRange">Top-P (Nucleus)</label>
+                    <span id="topPVal" class="mono control-val">0.90</span>
+                  </div>
+                  <input id="topPRange" type="range" min="0.10" max="1.00" step="0.05" value="0.90" />
+                </div>
+
+                <div class="control-item param-topk hidden" id="paramTopKWrap">
+                  <div class="control-label-row">
+                    <label for="topKRange" id="topKLabel">Top-K</label>
+                    <span id="topKVal" class="mono control-val">40</span>
+                  </div>
+                  <input id="topKRange" type="range" min="0" max="100" step="1" value="40" />
+                </div>
+
+                <div class="control-item param-minp hidden" id="paramMinPWrap">
+                  <div class="control-label-row">
+                    <label for="minPRange">Min-P</label>
+                    <span id="minPVal" class="mono control-val">0.05</span>
+                  </div>
+                  <input id="minPRange" type="range" min="0.01" max="0.50" step="0.01" value="0.05" />
+                </div>
+
+                <div class="control-item" id="paramRepWrap">
+                  <div class="control-label-row">
+                    <label for="repPenaltyRange" data-i18n="dec.repPenalty">Repetition Penalty</label>
+                    <span id="repPenaltyVal" class="mono control-val">1.00</span>
+                  </div>
+                  <input id="repPenaltyRange" type="range" min="1.00" max="1.50" step="0.05" value="1.00" />
+                </div>
+
+                <div class="control-item hidden" id="paramSeedWrap">
+                  <div class="control-label-row">
+                    <label for="seedInput" data-i18n="dec.seed">Seed (tùy chọn)</label>
+                  </div>
+                  <input id="seedInput" type="number" class="text-input mono" placeholder="random" min="0" max="999999" />
+                </div>
+
+                <div id="greedyFastNote" class="greedy-note mono">
+                  <span data-i18n="dec.greedyFast">GPU argmax trong CUDA Graph • 0 overhead • Khớp 32/32 benchmark</span>
+                </div>
+              </div>
+            </div>
+
             <div class="controls-grid">
               <div class="control-item">
                 <div class="control-label-row">
@@ -154,7 +224,7 @@
               <div class="action-left">
                 <button id="runBtn" class="btn btn-primary">
                   <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor"><path d="M4 2.5v11l9-5.5-9-5.5z"/></svg>
-                  <span data-i18n="studio.runBtn">Chạy Greedy Decode</span>
+                  <span id="runBtnLabel" data-i18n="studio.runBtn">Chạy Greedy Decode</span>
                 </button>
                 <button id="stopBtn" class="btn btn-danger" disabled>
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg>
@@ -175,6 +245,7 @@
               <div class="output-title-group">
                 <h2 class="card-title" data-i18n="studio.outputTitle">Đầu ra Streaming thời gian thực</h2>
                 <span id="phaseBadge" class="phase-pill phase-idle">IDLE</span>
+                <span id="activeDecoderBadge" class="mini-badge mono">GREEDY</span>
                 <span id="verifiedReplayBadge" class="verified-pill hidden" data-i18n="studio.verifiedSmoke">Khớp Smoke Test gốc</span>
               </div>
               <div class="output-live-metrics mono">

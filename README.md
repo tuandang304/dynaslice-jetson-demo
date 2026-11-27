@@ -92,6 +92,7 @@ source ~/.cache/dynaslice-venv/bin/activate
 export CUDA_HOME=/usr/local/cuda PATH=/usr/local/cuda/bin:$PATH TORCH_CUDA_ARCH_LIST=8.7
 python3 dynaslice/runner.py \
   --weights-dir ./weights \
+  --decoder top_p --temperature 0.7 --top-p 0.9 --repetition-penalty 1.1 \
   --prompt "Question: Natalia sold clips to 48 of her friends in April, and then she sold half as many clips in May. How many clips did Natalia sell altogether in April and May? Answer:" \
   --max-new-tokens 128 --stop "Question:"
 ```
@@ -102,13 +103,27 @@ python3 dynaslice/runner.py \
 from dynaslice import load, generate
 
 model = load("./weights")
-text, stats = generate(model, prompt, max_new_tokens=128, on_token=print)
+text, stats = generate(
+    model,
+    prompt,
+    max_new_tokens=128,
+    decoder="top_p",          # greedy | top_p | top_k | min_p | temperature
+    temperature=0.7,
+    top_p=0.9,
+    repetition_penalty=1.1,
+    on_token=print,
+)
 ```
 
 ---
 
-## Technical Notes
+## Decoding Strategies & Technical Notes
 
+- **Supported Decoders (all reusing the single-token CUDA Graph)**:
+  - `greedy`: On-GPU `argmax` inside the CUDA Graph (zero extra overhead, 100% deterministic benchmark baseline).
+  - `top_p` (Nucleus), `top_k`, `min_p`, `temperature`: Sample directly from the CUDA Graph's output `eng.logits` on GPU and feed the sampled token back into `eng.tok` before the next graph replay — zero changes required to `kernels.cu` or `engine.py`.
+  - All decoders support optional `repetition_penalty` (`>= 1.0`) and reproducible `seed`.
+  - *(Note: Multi-beam search is not used because the engine keeps a single Batch-1 KV cache inside the CUDA graph.)*
 - **Base Model**: `Qwen/Qwen2.5-3B` is a pretrained base model, not an instruct/chat model. The Web UI provides prompt templates (`Math Q&A`, `Python Code`, `Few-Shot Q&A`, and `Raw Base`).
-- **Context Cap**: Greedy decoding only; `prompt + new_tokens <= max_ctx` (**1,408 tokens** cap determined by the GQA attention kernel's 48 KB shared memory limit).
+- **Context Cap**: `prompt + new_tokens <= max_ctx` (**1,408 tokens** cap determined by the GQA attention kernel's 48 KB shared memory limit).
 - **First Start**: Compiles `dynaslice/kernels.cu` via PyTorch `load_inline` and caches the extension under `~/.cache/torch_extensions`.
